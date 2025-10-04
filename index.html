@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Machtwürfel</title>
+  <meta name="description" content="Rundenbasierte Würfel-Experience: 3 Würfe, 5 Würfel, Kombi-Boni, klare UI." />
+  <link rel="preload" href="styles.css" as="style">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header" role="banner">
+    <h1 aria-label="App-Titel">Machtwürfel</h1>
+    <div class="dev-toggle" id="devToggle" aria-expanded="false" aria-controls="devPanel" role="button" tabindex="0" title="Dev-Panel umschalten">⋯</div>
+  </header>
+
+  <main id="app" class="app" role="main">
+    <section class="dice-area" aria-label="Würfelfläche">
+      <div id="dice" class="dice" aria-live="polite" aria-atomic="true"></div>
+      <div class="controls">
+        <button id="rollBtn" class="btn primary" aria-label="Würfeln (Enter)" title="Würfeln (Enter)">Würfeln</button>
+        <button id="newRoundBtn" class="btn" aria-label="Neue Runde (R)" title="Neue Runde (R)">Neue Runde</button>
+      </div>
+    </section>
+
+    <section class="score-panel" aria-label="Punktestand">
+      <div class="row">
+        <div><strong>Wurf:</strong> <span id="rollCount">0</span> / 3</div>
+        <div><strong>Augensumme:</strong> <span id="sum">0</span></div>
+        <div><strong>Kombination:</strong> <span id="combo">–</span></div>
+        <div><strong>Kombi‑Bonus:</strong> <span id="bonus">0</span></div>
+        <div><strong>Wurf‑Score:</strong> <span id="rollScore">0</span></div>
+      </div>
+      <div class="row total">
+        <div><strong>Runden‑Gesamt:</strong> <span id="roundTotal">0</span></div>
+        <div><strong>Highscore:</strong> <span id="highScore">0</span></div>
+      </div>
+    </section>
+
+    <section class="history" aria-label="Wurfhistorie">
+      <h2>Historie</h2>
+      <div id="history" class="history-list"></div>
+    </section>
+  </main>
+
+  <aside id="devPanel" class="dev-panel" aria-hidden="true">
+    <h3>Dev‑Panel</h3>
+    <label for="seedInput">Seed (optional, deterministische Replays):</label>
+    <input id="seedInput" type="text" placeholder="z.B. 12345 oder any string" />
+    <button id="applySeed" class="btn small">Seed setzen</button>
+    <button id="clearSeed" class="btn small">Seed löschen</button>
+    <p class="hint">Ohne Seed wird ein sicherer Zufall mit <code>crypto.getRandomValues</code> verwendet.</p>
+    <details>
+      <summary>Regeln & Kombi‑Tabelle</summary>
+      <ul>
+        <li>Fünfling: +60</li>
+        <li>Große Straße (1‑5, 2‑6): +50</li>
+        <li>Vierling: +40</li>
+        <li>Full House: +35</li>
+        <li>Kleine Straße (4 in Folge): +30</li>
+        <li>Drilling: +20</li>
+        <li>Zwei Paare: +12</li>
+        <li>Ein Paar: +6</li>
+        <li>Sonst: +0</li>
+      </ul>
+    </details>
+  </aside>
+
+  <footer class="app-footer" role="contentinfo">
+    <small>© 2025 Machtwürfel • Client‑only • Barrierearm • Mobilfreundlich</small>
+  </footer>
+
+  <script type="module">
+    import { roll5 } from './rng.js';
+    import { scoreRoll, COMBO_NAMES } from './score.js';
+    import { renderDice, renderHistoryItem, flashBadge } from './ui.js';
+
+    const state = {
+      rollsThisRound: 0,
+      roundTotal: 0,
+      history: [],
+      locked: false,
+      rng: roll5 // default uses crypto or seeded per rng.js API
+    };
+
+    const els = {
+      dice: document.getElementById('dice'),
+      rollBtn: document.getElementById('rollBtn'),
+      newRoundBtn: document.getElementById('newRoundBtn'),
+      rollCount: document.getElementById('rollCount'),
+      sum: document.getElementById('sum'),
+      combo: document.getElementById('combo'),
+      bonus: document.getElementById('bonus'),
+      rollScore: document.getElementById('rollScore'),
+      roundTotal: document.getElementById('roundTotal'),
+      history: document.getElementById('history'),
+      highScore: document.getElementById('highScore'),
+      // dev
+      devToggle: document.getElementById('devToggle'),
+      devPanel: document.getElementById('devPanel'),
+      seedInput: document.getElementById('seedInput'),
+      applySeed: document.getElementById('applySeed'),
+      clearSeed: document.getElementById('clearSeed')
+    };
+
+    const HIGH_KEY = 'machtwuerfel_highscore_v1';
+
+    function init() {
+      const hs = Number(localStorage.getItem(HIGH_KEY) || 0);
+      els.highScore.textContent = hs;
+      updateUI();
+      bindEvents();
+      // initial dice face placeholders
+      renderDice(els.dice, [1,2,3,4,5], false);
+    }
+
+    function bindEvents() {
+      els.rollBtn.addEventListener('click', onRoll);
+      els.newRoundBtn.addEventListener('click', resetRound);
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') onRoll();
+        else if (e.key.toLowerCase() === 'r') resetRound();
+        else if (e.key === 'Escape') toggleDev();
+      });
+
+      els.devToggle.addEventListener('click', toggleDev);
+      els.devToggle.addEventListener('keydown', (e)=>{
+        if (e.key === 'Enter' || e.key === ' ') toggleDev();
+      });
+      els.applySeed.addEventListener('click', () => {
+        const seed = els.seedInput.value.trim();
+        window.__setSeed?.(seed);
+        flashBadge(els.dice, 'Seed gesetzt');
+      });
+      els.clearSeed.addEventListener('click', () => {
+        window.__setSeed?.(null);
+        els.seedInput.value = '';
+        flashBadge(els.dice, 'Seed entfernt');
+      });
+    }
+
+    function toggleDev() {
+      const open = els.devPanel.getAttribute('aria-hidden') === 'true' ? 'false' : 'true';
+      els.devPanel.setAttribute('aria-hidden', open);
+      const expanded = open === 'false' ? 'true' : 'false';
+      els.devToggle.setAttribute('aria-expanded', expanded);
+    }
+
+    async function onRoll() {
+      if (state.locked) return;
+      if (state.rollsThisRound >= 3) return;
+      state.locked = true;
+      els.rollBtn.disabled = true;
+
+      // roll with short animation
+      await animateRoll();
+
+      const dice = state.rng();
+      renderDice(els.dice, dice, true);
+      const s = scoreRoll(dice);
+      state.history.push({...s, dice});
+      state.rollsThisRound++;
+      state.roundTotal += s.total;
+
+      // UI updates
+      els.rollCount.textContent = state.rollsThisRound;
+      els.sum.textContent = s.sum;
+      els.combo.textContent = COMBO_NAMES[s.combo] + (s.bonus ? ` (+${s.bonus})` : '');
+      els.bonus.textContent = s.bonus;
+      els.rollScore.textContent = s.total;
+      els.roundTotal.textContent = state.roundTotal;
+
+      renderHistoryItem(els.history, state.history.length, s);
+
+      // badge on combo
+      if (s.bonus > 0) {
+        flashBadge(els.dice, `${COMBO_NAMES[s.combo]} +${s.bonus}`);
+      }
+
+      // end of round?
+      if (state.rollsThisRound >= 3) {
+        els.rollBtn.disabled = true;
+        // highscore
+        const prev = Number(localStorage.getItem(HIGH_KEY) || 0);
+        if (state.roundTotal > prev) {
+          localStorage.setItem(HIGH_KEY, String(state.roundTotal));
+          els.highScore.textContent = state.roundTotal;
+          flashBadge(els.dice, 'Neuer Highscore!');
+        } else {
+          flashBadge(els.dice, 'Runde beendet');
+        }
+      } else {
+        els.rollBtn.disabled = false;
+      }
+
+      state.locked = false;
+    }
+
+    function updateUI() {
+      els.rollCount.textContent = state.rollsThisRound;
+      els.sum.textContent = 0;
+      els.combo.textContent = '–';
+      els.bonus.textContent = 0;
+      els.rollScore.textContent = 0;
+      els.roundTotal.textContent = state.roundTotal;
+      els.rollBtn.disabled = (state.rollsThisRound >= 3);
+    }
+
+    function resetRound() {
+      state.rollsThisRound = 0;
+      state.roundTotal = 0;
+      state.history = [];
+      els.history.innerHTML = '';
+      updateUI();
+      renderDice(els.dice, [1,2,3,4,5], false);
+      flashBadge(els.dice, 'Neue Runde');
+    }
+
+    function animateRoll() {
+      return new Promise((resolve) => {
+        const start = performance.now();
+        const DUR = 500; // ms
+        const tick = (t) => {
+          const elapsed = t - start;
+          // jitter dice faces during animation
+          const temp = Array.from({length:5}, ()=> 1 + Math.floor(Math.random()*6));
+          renderDice(els.dice, temp, true, true);
+          if (elapsed >= DUR) resolve();
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    }
+
+    init();
+  </script>
+</body>
+</html>
